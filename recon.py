@@ -7,11 +7,15 @@ import ipaddress
 import argparse
 import json
 import csv
-from datetime import datetime
+import html
+from datetime import datetime, timezone
 
 from modules.passive import fetch_crtsh, fetch_hackertarget, fetch_alienvault, fetch_wayback
-from modules.resolver import resolve_subdomains_concurrently
+from modules.resolver import resolve_subdomains_concurrently, check_wildcard
 from modules.shodan_scanner import run_shodan_scans
+from modules.active_scanner import run_active_scans
+
+MAX_CIDR_HOSTS = 256
 
 def is_valid_domain(domain: str) -> bool:
     """Checks if the input looks like a valid domain name."""
@@ -42,7 +46,7 @@ def _export_to_json(filepath, target, subdomains, resolved_map, shodan_results):
     # Construct structured dictionary for JSON export
     data = {
         "target": target,
-        "scan_time": datetime.utcnow().isoformat() + "Z",
+        "scan_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "subdomains": list(subdomains),
         "dns_resolutions": {sub: list(ips) for sub, ips in resolved_map.items()},
         "shodan_results": shodan_results
@@ -88,8 +92,8 @@ def _export_to_csv(filepath, target, subdomains, resolved_map, shodan_results):
 def _export_to_txt(filepath, target, subdomains, resolved_map, shodan_results):
     lines = []
     lines.append("=" * 60)
-    lines.append(f"DYNAMIX RECON BOT REPORT - {target}")
-    lines.append(f"Generated at: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC")
+    lines.append(f"DYNAMIC RECON BOT REPORT - {target}")
+    lines.append(f"Generated at: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC")
     lines.append("=" * 60)
     lines.append("")
     if subdomains:
@@ -98,10 +102,11 @@ def _export_to_txt(filepath, target, subdomains, resolved_map, shodan_results):
             ips = ", ".join(resolved_map.get(sub, []))
             lines.append(f"  - {sub} ({ips if ips else 'Unresolved'})")
         lines.append("")
-    lines.append("=== SHODAN SCAN RESULTS ===")
+    lines.append("=== PORT & VULNERABILITY SCAN RESULTS ===")
     for ip, data in shodan_results.items():
+        source_label = "Active Scan" if data.get("source") == "active" else "Shodan"
         lines.append("-" * 40)
-        lines.append(f"IP: {ip}")
+        lines.append(f"IP: {ip} [{source_label}]")
         if "error" in data:
             lines.append(f"  Error: {data['error']}")
             continue
@@ -118,6 +123,8 @@ def _export_to_txt(filepath, target, subdomains, resolved_map, shodan_results):
     print(f"[+] Results successfully exported to TXT: {filepath}")
 
 def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
+    safe_target = html.escape(str(target))
+    generated_at = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
     total_subdomains = len(subdomains)
     total_resolved = sum(1 for ips in resolved_map.values() if ips)
     total_ips = len(shodan_results)
@@ -133,11 +140,12 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     # Generate subdomain mapping rows for the left-side panel table
     subdomain_rows = ""
     for sub in sorted(subdomains):
+        safe_sub = html.escape(str(sub))
         ips = resolved_map.get(sub, [])
-        ip_badges = "".join([f'<span class="badge badge-ip">{ip}</span>' for ip in ips]) if ips else '<span class="badge badge-error">Unresolved</span>'
+        ip_badges = "".join([f'<span class="badge badge-ip">{html.escape(str(ip))}</span>' for ip in ips]) if ips else '<span class="badge badge-error">Unresolved</span>'
         subdomain_rows += f"""
         <tr>
-            <td>{sub}</td>
+            <td>{safe_sub}</td>
             <td>{ip_badges}</td>
         </tr>
         """ # Append subdomain record table row
@@ -170,37 +178,41 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     # Generate active host card layouts for the right-side detail panel
     shodan_cards = ""
     for ip, data in shodan_results.items():
+        safe_ip = html.escape(str(ip))
         if "error" in data:
+            safe_error = html.escape(str(data['error']))
             shodan_cards += f"""
             <div class="card card-error">
                 <div class="card-header">
-                    <span class="ip-title">🌐 {ip}</span>
+                    <span class="ip-title">🌐 {safe_ip}</span>
                     <span class="status-badge error">Scan Error</span>
                 </div>
                 <div class="card-body">
-                    <p class="error-msg">Error: {data['error']}</p>
+                    <p class="error-msg">Error: {safe_error}</p>
                 </div>
             </div>
             """
             continue
             
-        port_badges = "".join([f'<span class="badge badge-port">{p}</span>' for p in data.get("ports", [])]) if data.get("ports") else '<span class="text-muted">No open ports</span>'
-        vuln_badges = "".join([f'<span class="badge badge-vuln">{v}</span>' for v in data["vulns"]]) if data.get("vulns") else '<span class="text-success-muted">No CVEs found</span>'
+        status_label = "Active Fallback" if data.get("source") == "active" else "Shodan"
+        port_badges = "".join([f'<span class="badge badge-port">{html.escape(str(p))}</span>' for p in data.get("ports", [])]) if data.get("ports") else '<span class="text-muted">No open ports</span>'
+        vuln_badges = "".join([f'<span class="badge badge-vuln">{html.escape(str(v))}</span>' for v in data["vulns"]]) if data.get("vulns") else '<span class="text-success-muted">No CVEs found</span>'
         
         # Build service list items if banner products are detected
         services_list = ""
         if data.get("services"):
             services_list += '<div class="services-list"><h4>Running Services</h4><ul>'
             for srv in data["services"]:
-                prod = srv['product'] if srv['product'] else 'Unknown Product'
-                services_list += f"<li><strong>Port {srv['port']}:</strong> {prod}</li>"
+                safe_port = html.escape(str(srv.get('port', '')))
+                prod = html.escape(str(srv['product'] if srv.get('product') else 'Unknown Product'))
+                services_list += f"<li><strong>Port {safe_port}:</strong> {prod}</li>"
             services_list += '</ul></div>'
             
         shodan_cards += f"""
         <div class="card">
             <div class="card-header">
-                <span class="ip-title">🌐 {ip}</span>
-                <span class="status-badge active">Active</span>
+                <span class="ip-title">🌐 {safe_ip}</span>
+                <span class="status-badge active">{status_label}</span>
             </div>
             <div class="card-body">
                 <div class="detail-row">
@@ -221,7 +233,7 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dynamix Recon Bot - {target}</title>
+    <title>Dynamic Recon Bot - {safe_target}</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
     <style>
         :root {{
@@ -363,8 +375,8 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     <body>
         <div class="container">
             <header>
-                <h1>🛡️ Dynamix Recon Report</h1>
-                <div class="subtitle">Target: <strong>{target}</strong> | Generated at: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC</div>
+                <h1>🛡️ Dynamic Recon Report</h1>
+                <div class="subtitle">Target: <strong>{safe_target}</strong> | Generated at: {generated_at} UTC</div>
             </header>
             <section class="stats-grid">
                 <div class="stat-card">
@@ -387,13 +399,13 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
             <div class="grid-layout">
                 {subdomain_section}
                 <div class="shodan-section">
-                    <h2 class="section-title">🛡️ Shodan Port & Vuln Scans</h2>
+                    <h2 class="section-title">🛡️ Port & Vuln Scans</h2>
                     <div class="cards-container">
                         {shodan_cards}
                     </div>
                 </div>
             </div>
-            <footer>Generated by Dynamix Recon Bot. Designed for premium security reporting.</footer>
+            <footer>Generated by Dynamic Recon Bot. Designed for clean security reporting.</footer>
         </div>
     </body>
     </html>
@@ -403,6 +415,15 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     print(f"[+] Results successfully exported to HTML: {filepath}")
 
 async def main():
+    parser = argparse.ArgumentParser(description="Dynamic Recon Bot - Asynchronous Network Reconnaissance & OSINT Tool")
+    parser.add_argument("-t", "--target", help="The target domain, IP address, or CIDR block to scan (e.g., google.com, 8.8.8.8, or 192.168.1.0/29).")
+    parser.add_argument("-o", "--output", help="Filepath to save scan results")
+    parser.add_argument("-f", "--format", choices=["json", "csv", "txt", "html"], help="Output format (json, csv, txt, html)")
+    parser.add_argument("--no-shodan", action="store_true", help="Skip Shodan vulnerability scanning phase")
+    parser.add_argument("--active", action="store_true", help="Enable active TCP port scanning (direct if Shodan is skipped/unavailable, or fallback on Shodan errors)")
+    
+    args = parser.parse_args()
+
     load_dotenv() # fetches (.env) file to get api keys
 
     SHODAN_API_KEY = os.getenv("SHODAN_API_KEY", "").strip()
@@ -418,20 +439,13 @@ async def main():
 
     if SHODAN_API_KEY or ALIENVAULT_API_KEY:
         print("[+] API Keys loaded successfully.")
-    
-    parser = argparse.ArgumentParser(description="Dynamix Recon Bot - Asynchronous Network Reconnaissance & OSINT Tool")
-    parser.add_argument("-t", "--target", help="The target domain or IP to scan (e.g., google.com or 8.8.8.8).")
-    parser.add_argument("-o", "--output", help="Filepath to save scan results")
-    parser.add_argument("-f", "--format", choices=["json", "csv", "txt", "html"], help="Output format (json, csv, txt, html)")
-    parser.add_argument("--no-shodan", action="store_true", help="Skip Shodan vulnerability scanning phase")
-    
-    args = parser.parse_args()
+
     target = args.target
     is_interactive = False
 
     if not target:
         is_interactive = True
-        target = input("\nTarget (eg: google.com or 8.8.8.8): ").strip().lower()
+        target = input("\nTarget (eg: google.com, 8.8.8.8, or 192.168.1.0/29): ").strip().lower()
         if not target:
             print("Target cannot be empty!")
             sys.exit(1)
@@ -444,27 +458,53 @@ async def main():
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     }
     async with httpx.AsyncClient(timeout=60.0, headers=headers) as client:
-        try:
-            ip_obj = ipaddress.ip_address(target)  # Raises ValueError if not an IP
-            is_ip_target = True
-
-            # Item 3: Warn if private/loopback IP — Shodan only indexes public IPs
-            if ip_obj.is_private or ip_obj.is_loopback:
-                print("[!] Warning: Private or loopback IP entered. Shodan only indexes public internet-facing IPs. Results may be empty.")
-            elif isinstance(ip_obj, ipaddress.IPv6Address):
-                print("[!] Warning: IPv6 detected. Shodan has limited IPv6 coverage.")
-        except ValueError:
-            is_ip_target = False
-
         unique_ips = set()  # Defined here so Phase 3 can always access it
         sorted_subdomains = []
         resolved_map = {}
         shodan_results = {}
+        is_ip_target = False
+        is_cidr_target = False
+
+        if "/" in target:
+            try:
+                net_obj = ipaddress.ip_network(target, strict=False)
+                if net_obj.num_addresses > MAX_CIDR_HOSTS:
+                    print(f"[-] CIDR block '{target}' contains {net_obj.num_addresses} addresses, exceeding the safety limit of {MAX_CIDR_HOSTS}. Please use a smaller subnet (e.g., /24 or smaller).")
+                    return
+                is_ip_target = True
+                is_cidr_target = True
+
+                if net_obj.is_private or net_obj.is_loopback:
+                    print("[!] Warning: Private or loopback CIDR entered. Shodan only indexes public internet-facing IPs. Results may be empty.")
+                elif isinstance(net_obj, ipaddress.IPv6Network):
+                    print("[!] Warning: IPv6 CIDR detected. Shodan has limited IPv6 coverage.")
+
+                hosts = [str(ip) for ip in net_obj.hosts()]
+                if not hosts:
+                    hosts = [str(net_obj.network_address)]
+                unique_ips.update(hosts)
+            except ValueError:
+                print(f"[-] Invalid CIDR block: '{target}'. Exiting.")
+                return
+        else:
+            try:
+                ip_obj = ipaddress.ip_address(target)  # Raises ValueError if not an IP
+                is_ip_target = True
+
+                # Warn if private/loopback IP — Shodan only indexes public IPs
+                if ip_obj.is_private or ip_obj.is_loopback:
+                    print("[!] Warning: Private or loopback IP entered. Shodan only indexes public internet-facing IPs. Results may be empty.")
+                elif isinstance(ip_obj, ipaddress.IPv6Address):
+                    print("[!] Warning: IPv6 detected. Shodan has limited IPv6 coverage.")
+
+                unique_ips.add(target)
+            except ValueError:
+                is_ip_target = False
 
         if not is_ip_target:
-            # Item 4: Validate domain format before running expensive API calls
+            # Validate domain format before running expensive API calls
             if not is_valid_domain(target):
-                print(f"[-] Invalid target: '{target}' is not a valid domain or IP address. Exiting.")
+                print(f"[-] Invalid target: '{target}' is not a valid domain, IP address, or CIDR block. Exiting.")
                 return
 
             # Phase 1: Passive Recon
@@ -492,10 +532,16 @@ async def main():
             for sub in sorted_subdomains:
                 print(f"  - {sub}")
 
-            # Phase 2: DNS Resolution
+            # Phase 2: DNS Wildcard Check & Resolution
             if not sorted_subdomains:
                 print("[-] No subdomains found. Exiting.")
                 return
+
+            print("\n[*] Checking for wildcard DNS configuration...")
+            if await check_wildcard(target):
+                print(f"[!] Warning: Wildcard DNS detected for {target}. Random subdomains resolve to an IP; DNS resolution results may include catch-all records.")
+            else:
+                print("[+] No wildcard DNS detected.")
 
             print("\n[*] Starting Phase 2: DNS Resolution...")
             resolved_map = await resolve_subdomains_concurrently(sorted_subdomains)
@@ -506,42 +552,76 @@ async def main():
             print(f"[+] Found {len(unique_ips)} unique active IP addresses.")
 
         else:
-            # IP entered directly — skip Phase 1 and 2
-            print("[*] IP address detected, skipping subdomain enumeration and DNS resolution.")
-            unique_ips.add(target)
+            # IP or CIDR entered directly — skip Phase 1 and 2
+            if is_cidr_target:
+                print(f"[*] CIDR block detected ({len(unique_ips)} host IPs), skipping subdomain enumeration and DNS resolution.")
+            else:
+                print("[*] IP address detected, skipping subdomain enumeration and DNS resolution.")
 
-        # Phase 3: Shodan Scanning
-        if args.no_shodan:
-            print("\n[*] --no-shodan flag detected. Skipping Shodan scan phase.")
-        elif unique_ips and SHODAN_API_KEY:
-            # Quota Protection: Ask for confirmation if too many IPs
-            if is_interactive and len(unique_ips) > 20:
-                print(f"\n[!] WARNING: You are about to scan {len(unique_ips)} IPs with Shodan.")
-                print("    This could consume a large amount of your monthly Shodan API credits.")
-                proceed = input("    Do you want to proceed with Shodan scanning? (y/n): ").strip().lower()
-                if proceed != 'y':
-                    print("    [*] Skipping Shodan scan phase to save API credits.")
-                    unique_ips = set() # Clear IPs so we skip the scan block but still export subdomain results
-            
-            if unique_ips:
+        # Phase 3: Port & Vulnerability Scanning (Shodan + Active Fallback)
+        if unique_ips:
+            run_shodan = not args.no_shodan and bool(SHODAN_API_KEY)
+            run_active_directly = False
+
+            if args.no_shodan:
+                print("\n[*] --no-shodan flag detected. Skipping Shodan scan phase.")
+                if args.active:
+                    run_active_directly = True
+            elif not SHODAN_API_KEY:
+                if args.active:
+                    run_active_directly = True
+                elif is_interactive:
+                    fallback = input("\n[?] SHODAN_API_KEY is not configured. Run fallback active TCP port scanner? (y/n): ").strip().lower()
+                    if fallback == 'y':
+                        run_active_directly = True
+                else:
+                    print("\n[*] Tip: Use --active to run the fallback active TCP port scanner without a Shodan API key.")
+
+            if run_shodan:
+                # Quota Protection: Ask for confirmation if too many IPs
+                if is_interactive and len(unique_ips) > 20:
+                    print(f"\n[!] WARNING: You are about to scan {len(unique_ips)} IPs with Shodan.")
+                    print("    This could consume a large amount of your monthly Shodan API credits.")
+                    proceed = input("    Do you want to proceed with Shodan scanning? (y/n): ").strip().lower()
+                    if proceed != 'y':
+                        print("    [*] Skipping Shodan scan phase to save API credits.")
+                        run_shodan = False
+
+            if run_shodan:
                 print("\n[*] Starting Phase 3: Shodan Scanning...")
                 shodan_results = await run_shodan_scans(client, unique_ips, SHODAN_API_KEY)
-                
-                print("\n=== SHODAN SCAN RESULTS ===")
+
+                # Fallback to active scanner for IPs where Shodan failed or had no data
+                failed_ips = {ip for ip, data in shodan_results.items() if "error" in data}
+                if failed_ips:
+                    should_fallback = args.active
+                    if not should_fallback and is_interactive:
+                        ans = input(f"\n[?] Shodan returned errors for {len(failed_ips)} IP(s). Run fallback active TCP port scan on them? (y/n): ").strip().lower()
+                        should_fallback = (ans == 'y')
+                    if should_fallback:
+                        active_results = await run_active_scans(failed_ips)
+                        shodan_results.update(active_results)
+            elif run_active_directly:
+                print("\n[*] Starting Phase 3: Active TCP Port Scanning...")
+                shodan_results = await run_active_scans(unique_ips)
+
+            if shodan_results:
+                print("\n=== PORT & VULNERABILITY SCAN RESULTS ===")
                 for ip, data in shodan_results.items():
+                    source_label = "Active Scan" if data.get("source") == "active" else "Shodan"
                     print("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-                    print(f"[IP] {ip}")
+                    print(f"[IP] {ip} ({source_label})")
                     
                     if "error" in data:
                         print(f"  [-] Error: {data['error']}")
                         continue
                         
-                    print(f"  [+] Open Ports: {data['ports']}")
+                    print(f"  [+] Open Ports: {data.get('ports', [])}")
                     
-                    if data['vulns']:
+                    if data.get('vulns'):
                         print(f"  [!] VULNERABILITIES (CVE) FOUND: {data['vulns']}")
                     
-                    if data['services']:
+                    if data.get('services'):
                         print("  [+] Service Details:")
                         for srv in data['services']:
                             print(f"      - Port {srv['port']}: {srv['product']}")

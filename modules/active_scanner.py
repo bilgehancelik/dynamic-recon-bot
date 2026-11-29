@@ -44,9 +44,10 @@ async def scan_ip_active(ip: str, ports: list = TOP_PORTS, concurrency: int = 50
     
     return {
         "ip": ip,
-        "ports": open_ports,
+        "ports": sorted(open_ports),
         "services": [], # Fallback scanner does not perform service banner grabbing
-        "vulns": []     # Fallback scanner does not check CVEs
+        "vulns": [],    # Fallback scanner does not check CVEs
+        "source": "active"
     }
 
 async def run_active_scans(ips: set) -> dict:

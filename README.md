@@ -9,16 +9,16 @@ An automated, asynchronous network reconnaissance and OSINT (Open Source Intelli
 ## ⚡ Features
 
 - **Asynchronous Execution:** Built on top of Python's `asyncio` and `httpx.AsyncClient` to perform network requests concurrently, ensuring maximum performance.
-- **Dual Target Mode:** Accepts both a **domain name** (full recon pipeline) or a **direct IP address** (skips to Shodan scan immediately).
+- **Multi-Target Mode:** Accepts a **domain name** (full recon pipeline), a **direct IP address**, or a **CIDR subnet** (e.g., `192.168.1.0/29`, up to `/24`) and adapts the pipeline automatically.
 - **Passive Subdomain Harvesting:** Queries multiple reputable OSINT data sources simultaneously:
   - 🔍 **crt.sh:** Certificate Transparency log parser.
   - 🎯 **HackerTarget:** Host search utility.
   - 🛡️ **AlienVault OTX:** Passive DNS indicator lookup.
   - 📜 **Wayback Machine:** Archived endpoint subdomain parser.
-- **Asynchronous DNS Resolution:** Resolves discovered subdomains to their IPv4 addresses concurrently using `asyncio.getaddrinfo`, with a configurable concurrency limit to avoid overwhelming DNS servers.
+- **DNS Wildcard Detection & Asynchronous Resolution:** Detects wildcard DNS records prior to resolution and resolves discovered subdomains to IPv4 addresses concurrently using `asyncio.getaddrinfo` with semaphore-controlled concurrency.
 - **Shodan & Vulnerability Scanning:** Scans resolved IPs against the Shodan REST API to retrieve open ports, running services, and known CVE vulnerabilities.
-- **Active Fallback Port Scanner:** Includes a fast, asynchronous socket-based port scanner for direct port probing.
-- **Multi-Format Export & Reporting:** Export findings to **JSON**, **CSV**, **TXT**, or clean interactive **HTML** reports.
+- **Active Fallback Port Scanner:** Fast asynchronous TCP socket-based scanner (`--active` or interactive fallback) for scanning when Shodan is unavailable or returns errors.
+- **Multi-Format Export & Reporting:** Export findings to **JSON**, **CSV**, **TXT**, or escaped interactive **HTML** reports.
 - **Robust Error Tolerance:** Handles server timeouts, rate limits (429), and gateway errors (502) gracefully without crashing the pipeline.
 - **Safe Secrets Management:** Securely loads sensitive API keys from `.env` using `python-dotenv`.
 - **Automatic Sanitization:** Deduplicates subdomains and cleans wildcards (`*.`), trailing spaces, and case disparities.
@@ -99,9 +99,9 @@ Run the main reconnaissance script:
 ```bash
 python recon.py
 ```
-When prompted, enter your target domain or IP address:
+When prompted, enter your target domain, IP address, or CIDR block:
 ```text
-Target (eg: google.com or 8.8.8.8): google.com
+Target (eg: google.com, 8.8.8.8, or 192.168.1.0/29): google.com
 ```
 
 ### CLI Arguments
@@ -109,16 +109,17 @@ For automated or non-interactive workflows, you can pass arguments directly:
 ```bash
 python recon.py -t google.com -o results.html -f html
 ```
-- `-t, --target`: Target domain or IP address.
+- `-t, --target`: Target domain, IP address, or CIDR block (up to `/24`).
 - `-o, --output`: Filepath to save the report (e.g., `report.json`).
 - `-f, --format`: Export format (`json`, `csv`, `txt`, `html`).
 - `--no-shodan`: Skip Shodan vulnerability scanning phase (saves API credits).
+- `--active`: Enable active TCP port scanning (runs directly when `--no-shodan` or no Shodan API key is set, or automatically falls back for IPs where Shodan fails).
 
-**Domain Mode:** Runs the full pipeline — subdomain enumeration → DNS resolution → Shodan scan.
+**Domain Mode:** Runs the full pipeline — subdomain enumeration → wildcard DNS check & DNS resolution → Shodan / active fallback scan.
 
-**IP Mode:** Skips directly to the Shodan scan.
+**IP / CIDR Mode:** Skips directly to port and vulnerability scanning.
 ```text
-Target (eg: google.com or 8.8.8.8): 8.8.8.8
+Target (eg: google.com, 8.8.8.8, or 192.168.1.0/29): 8.8.8.8
 ```
 
 ### Example Terminal Output (Domain):
@@ -176,6 +177,12 @@ Target (eg: google.com or 8.8.8.8): 8.8.8.8
 - [x] **Phase 3:** Shodan Port & Vulnerability Scanning (Open ports, services, and CVEs retrieved per IP with rate-limit protection).
 - [x] **Phase 4:** Export & Reporting Utilities (Save results directly to JSON, CSV, TXT, and HTML formats).
 - [x] **Phase 5:** Recon Enhancements (CIDR block support, DNS wildcard detection, active fallback scanner).
+
+---
+
+## ⚠️ Legal Disclaimer
+
+This tool is intended strictly for **educational purposes and authorized security assessments**. Never scan domains, IP addresses, or networks without explicit permission from the asset owner. The author assumes no liability for any misuse or damage caused by this software.
 
 ---
 
