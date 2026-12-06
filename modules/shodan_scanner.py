@@ -1,5 +1,6 @@
 import httpx
 import asyncio
+from modules.http_utils import get_with_retry
 
 async def scan_ip_shodan(client: httpx.AsyncClient, ip: str, api_key: str) -> dict:
     """
@@ -10,7 +11,7 @@ async def scan_ip_shodan(client: httpx.AsyncClient, ip: str, api_key: str) -> di
     params = {"key": api_key}
     
     try:
-        response = await client.get(url, params=params) # http request to shodan api
+        response = await get_with_retry(client, url, params=params) # http request to shodan api
         
         if response.status_code == 404: # Could not find IP on Shodan
             return {"ip": ip, "error": "No information available on Shodan."}

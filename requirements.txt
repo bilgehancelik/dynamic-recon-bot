@@ -3,3 +3,4 @@
 
 httpx          # For asynchronous HTTP requests
 python-dotenv  # For loading environment variables from .env
+dnspython      # For true asynchronous DNS resolution

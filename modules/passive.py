@@ -9,6 +9,7 @@ This module collects subdomains for a target domain from passive third-party sou
 """
 
 import httpx
+from modules.http_utils import get_with_retry
 
 
 def _is_subdomain_of(name: str, domain: str) -> bool:
@@ -19,7 +20,7 @@ def _is_subdomain_of(name: str, domain: str) -> bool:
 async def fetch_crtsh(client, domain): # Fetches subdomains from crt.sh
     try:
         params = {"q": f"%.{domain}", "output": "json"} # URL Parameters: q is the query, output is the format
-        response = await client.get("https://crt.sh", params=params) # GET request to crt.sh with params
+        response = await get_with_retry(client, "https://crt.sh", params=params) # GET request to crt.sh with params
         response.raise_for_status() # Response Control: 200 Success, 4xx or 5xx raise exception
         data = response.json()
         # data: list of dicts, each with a "name_value" field containing newline-separated domain names
@@ -46,7 +47,7 @@ async def fetch_crtsh(client, domain): # Fetches subdomains from crt.sh
 
 async def fetch_hackertarget(client, domain): # Fetches subdomains from hackertarget
     try:
-        response = await client.get(f"https://api.hackertarget.com/hostsearch/?q={domain}")
+        response = await get_with_retry(client, f"https://api.hackertarget.com/hostsearch/?q={domain}")
         response.raise_for_status()
         data = response.text.split("\n")
         # data: list of "subdomain,ip" lines as plain text
@@ -77,7 +78,7 @@ async def fetch_alienvault(client, domain, api_key=None): # Fetches subdomains f
         if api_key and api_key != "your_alienvault_api_key_here":
             headers["X-OTX-API-KEY"] = api_key
             
-        response = await client.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns", headers=headers)
+        response = await get_with_retry(client, f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns", headers=headers)
         response.raise_for_status()
         data = response.json()
         # data: { "passive_dns": [ { "hostname": str, "address": str } ] }
@@ -107,13 +108,13 @@ async def fetch_alienvault(client, domain, api_key=None): # Fetches subdomains f
 
 async def fetch_wayback(client, domain): # Fetches subdomains from wayback machine
     try:
-        url = f"https://web.archive.org/cdx/search/cdx?url=*.{domain}/*&output=json&collapse=urlkey"
-        response = await client.get(url, timeout=120.0) # Wayback can be slow sometimes
+        url = f"https://web.archive.org/cdx/search/cdx?url=*.{domain}/*&output=json&fl=original&collapse=urlkey"
+        response = await get_with_retry(client, url, timeout=120.0) # Wayback can be slow sometimes
         response.raise_for_status()
         data = response.json()
         
-        # data: list of lists, where the first list is headers and the rest are results.
-        # Example: [["urlkey", "timestamp", "original", ...], ["com,target,sub)/", ...]]
+        # data: list of single-element lists, where the first list is the header ["original"]
+        # Example: [["original"], ["https://sub.target.com/page"]]
         
         subdomains = set()
         if not data or len(data) < 2:
@@ -121,8 +122,8 @@ async def fetch_wayback(client, domain): # Fetches subdomains from wayback machi
             
         # Skip the first element as it contains column headers
         for entry in data[1:]:
-            if len(entry) > 2:
-                original_url = entry[2] # Index 2 contains the original URL
+            if entry:
+                original_url = entry[0] # Only the "original" column is requested via fl=original
                 # Simple extraction: split by / and get the domain part
                 parts = original_url.replace("http://", "").replace("https://", "").split("/")
                 if parts:
