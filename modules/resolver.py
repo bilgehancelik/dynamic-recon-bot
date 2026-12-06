@@ -10,7 +10,7 @@ import socket
 import random
 import string
 
-async def resolve_subdomain(subdomain: str, semaphore: asyncio.Semaphore) -> tuple: # Resolves subdomains to IPs
+async def resolve_subdomain(subdomain: str, semaphore: asyncio.Semaphore, silent: bool = False) -> tuple: # Resolves subdomains to IPs
     async with semaphore: # Limits concurrent connections to avoid too many requests
         try:
             loop = asyncio.get_running_loop() # For sync getaddrinfo to async
@@ -25,7 +25,8 @@ async def resolve_subdomain(subdomain: str, semaphore: asyncio.Semaphore) -> tup
                 ips.add(res[4][0])
             return (subdomain, ips) # Matched Subdomain with IP Addresses
         except socket.gaierror:
-            print(f"Error: Could not resolve domain: {subdomain}")
+            if not silent:
+                print(f"Error: Could not resolve domain: {subdomain}")
             return (subdomain, set())
 
 async def resolve_subdomains_concurrently(subdomains: list, max_concurrency: int = 50) -> dict:
@@ -56,6 +57,6 @@ async def check_wildcard(domain: str) -> bool:
     test_domain = f"{random_sub}.{domain}"
     
     semaphore = asyncio.Semaphore(1)
-    _, ips = await resolve_subdomain(test_domain, semaphore)
+    _, ips = await resolve_subdomain(test_domain, semaphore, silent=True)
     
     return len(ips) > 0
