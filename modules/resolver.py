@@ -1,70 +1,93 @@
 """
 modules/resolver.py - Asynchronous DNS Resolution Module
 
-This module performs concurrent, asynchronous DNS lookups using Python's asyncio event loop 
-and getaddrinfo method to resolve subdomains to their IPv4 addresses without blocking the program.
+This module performs true concurrent, asynchronous DNS lookups using dnspython's
+async resolver without blocking the event loop or thread pool.
 """
 
 import asyncio
-import socket
 import random
 import string
+from typing import Optional
 
-async def resolve_subdomain(subdomain: str, semaphore: asyncio.Semaphore, silent: bool = False, timeout: float = 5.0) -> tuple: # Resolves subdomains to IPs
-    async with semaphore: # Limits concurrent connections to avoid too many requests
+import dns.asyncresolver
+import dns.exception
+
+
+def _create_resolver(timeout: float = 5.0, nameservers: Optional[list] = None) -> dns.asyncresolver.Resolver:
+    """Creates a configured dnspython async resolver."""
+    resolver = dns.asyncresolver.Resolver()
+    resolver.lifetime = timeout
+    if nameservers:
+        resolver.nameservers = nameservers
+    return resolver
+
+
+async def resolve_subdomain(
+    subdomain: str,
+    semaphore: asyncio.Semaphore,
+    silent: bool = False,
+    timeout: float = 5.0,
+    resolver: Optional[dns.asyncresolver.Resolver] = None
+) -> tuple:
+    """Resolves a single subdomain to its IPv4 (A) addresses asynchronously."""
+    dns_resolver = resolver or _create_resolver(timeout=timeout)
+    async with semaphore:
         try:
-            loop = asyncio.get_running_loop() # For sync getaddrinfo to async
-            addrinfo = await asyncio.wait_for(
-                loop.getaddrinfo( # DNS Resolver Function
-                    subdomain,
-                    None, # No port
-                    family=socket.AF_INET, # Only IPv4 addresses
-                    type=socket.SOCK_STREAM # Only TCP protocol
-                ),
-                timeout=timeout
-            )
-            ips = set() # Filters duplicate IP addresses
-            for res in addrinfo:
-                ips.add(res[4][0])
-            return (subdomain, ips) # Matched Subdomain with IP Addresses
-        except asyncio.TimeoutError:
+            answer = await dns_resolver.resolve(subdomain, "A")
+            ips = {rdata.address for rdata in answer}
+            return (subdomain, ips)
+        except dns.exception.Timeout:
             if not silent:
                 print(f"Error: DNS lookup timed out for domain: {subdomain}")
             return (subdomain, set())
-        except socket.gaierror:
+        except dns.exception.DNSException:
             if not silent:
                 print(f"Error: Could not resolve domain: {subdomain}")
             return (subdomain, set())
 
-async def resolve_subdomains_concurrently(subdomains: list, max_concurrency: int = 50) -> dict:
-    semaphore = asyncio.Semaphore(max_concurrency)
 
-    tasks = [resolve_subdomain(subdomain, semaphore) for subdomain in subdomains] # Create tasks for each subdomain
-    results = await asyncio.gather(*tasks, return_exceptions=True) # Wait for all tasks to complete
-    
-    resolved_map = {} # Dictionary to store resolved subdomains
+async def resolve_subdomains_concurrently(
+    subdomains: list,
+    max_concurrency: int = 100,
+    timeout: float = 5.0,
+    nameservers: Optional[list] = None
+) -> dict:
+    """Resolves a list of subdomains concurrently and returns {subdomain: {ips}}."""
+    semaphore = asyncio.Semaphore(max_concurrency)
+    resolver = _create_resolver(timeout=timeout, nameservers=nameservers)
+
+    tasks = [
+        resolve_subdomain(subdomain, semaphore, timeout=timeout, resolver=resolver)
+        for subdomain in subdomains
+    ]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    resolved_map = {}
     for res in results:
-        # Pass when an Exception occurs
         if isinstance(res, Exception):
             continue
-        # Append results to resolved_map if IP is found
         subdomain, ips = res
         if ips:
             resolved_map[subdomain] = ips
-            
+
     return resolved_map
 
-async def check_wildcard(domain: str) -> set:
+
+async def check_wildcard(
+    domain: str,
+    timeout: float = 5.0,
+    nameservers: Optional[list] = None
+) -> set:
     """
     Detects if the domain has a wildcard DNS record by resolving a random subdomain.
     Returns the set of wildcard IP addresses (empty if no wildcard is detected).
     """
-
-    # Generate a random 12-character subdomain
     random_sub = ''.join(random.choices(string.ascii_lowercase + string.digits, k=12))
     test_domain = f"{random_sub}.{domain}"
-    
+
     semaphore = asyncio.Semaphore(1)
-    _, ips = await resolve_subdomain(test_domain, semaphore, silent=True)
-    
+    resolver = _create_resolver(timeout=timeout, nameservers=nameservers)
+    _, ips = await resolve_subdomain(test_domain, semaphore, silent=True, timeout=timeout, resolver=resolver)
+
     return ips
