@@ -10,20 +10,27 @@ import socket
 import random
 import string
 
-async def resolve_subdomain(subdomain: str, semaphore: asyncio.Semaphore, silent: bool = False) -> tuple: # Resolves subdomains to IPs
+async def resolve_subdomain(subdomain: str, semaphore: asyncio.Semaphore, silent: bool = False, timeout: float = 5.0) -> tuple: # Resolves subdomains to IPs
     async with semaphore: # Limits concurrent connections to avoid too many requests
         try:
             loop = asyncio.get_running_loop() # For sync getaddrinfo to async
-            addrinfo = await loop.getaddrinfo( # DNS Resolver Function
-                subdomain,
-                None, # No port
-                family=socket.AF_INET, # Only IPv4 addresses
-                type=socket.SOCK_STREAM # Only TCP protocol
+            addrinfo = await asyncio.wait_for(
+                loop.getaddrinfo( # DNS Resolver Function
+                    subdomain,
+                    None, # No port
+                    family=socket.AF_INET, # Only IPv4 addresses
+                    type=socket.SOCK_STREAM # Only TCP protocol
+                ),
+                timeout=timeout
             )
             ips = set() # Filters duplicate IP addresses
             for res in addrinfo:
                 ips.add(res[4][0])
             return (subdomain, ips) # Matched Subdomain with IP Addresses
+        except asyncio.TimeoutError:
+            if not silent:
+                print(f"Error: DNS lookup timed out for domain: {subdomain}")
+            return (subdomain, set())
         except socket.gaierror:
             if not silent:
                 print(f"Error: Could not resolve domain: {subdomain}")
@@ -47,9 +54,10 @@ async def resolve_subdomains_concurrently(subdomains: list, max_concurrency: int
             
     return resolved_map
 
-async def check_wildcard(domain: str) -> bool:
+async def check_wildcard(domain: str) -> set:
     """
     Detects if the domain has a wildcard DNS record by resolving a random subdomain.
+    Returns the set of wildcard IP addresses (empty if no wildcard is detected).
     """
 
     # Generate a random 12-character subdomain
@@ -59,4 +67,4 @@ async def check_wildcard(domain: str) -> bool:
     semaphore = asyncio.Semaphore(1)
     _, ips = await resolve_subdomain(test_domain, semaphore, silent=True)
     
-    return len(ips) > 0
+    return ips

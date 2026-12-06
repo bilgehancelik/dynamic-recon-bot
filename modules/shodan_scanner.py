@@ -45,6 +45,8 @@ async def scan_ip_shodan(client: httpx.AsyncClient, ip: str, api_key: str) -> di
         return {"ip": ip, "error": f"HTTP Error {e.response.status_code}: {e.response.reason_phrase}"}
     except httpx.RequestError as e:
         return {"ip": ip, "error": f"Connection error: {str(e)}"}
+    except (ValueError, TypeError):
+        return {"ip": ip, "error": "Invalid JSON response from Shodan."}
 
 async def run_shodan_scans(client: httpx.AsyncClient, ips: set, api_key: str) -> dict:
     """

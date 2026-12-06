@@ -10,6 +10,12 @@ This module collects subdomains for a target domain from passive third-party sou
 
 import httpx
 
+
+def _is_subdomain_of(name: str, domain: str) -> bool:
+    """Returns True only if name is the target domain itself or a real subdomain of it."""
+    return name == domain or name.endswith("." + domain)
+
+
 async def fetch_crtsh(client, domain): # Fetches subdomains from crt.sh
     try:
         params = {"q": f"%.{domain}", "output": "json"} # URL Parameters: q is the query, output is the format
@@ -19,9 +25,9 @@ async def fetch_crtsh(client, domain): # Fetches subdomains from crt.sh
         # data: list of dicts, each with a "name_value" field containing newline-separated domain names
         subdomains = set()
         for entry in data:
-            for name in entry["name_value"].split("\n"):  # name_value can contain multiple domains separated by \n
-                name = name.strip().lower().lstrip("*.")  # remove whitespace, uppercase, wildcard prefix
-                if domain in name:                        # only keep subdomains of target domain
+            for name in entry.get("name_value", "").split("\n"):  # name_value can contain multiple domains separated by \n
+                name = name.strip().lower().lstrip("*.").rstrip(".")  # remove whitespace, uppercase, wildcard prefix
+                if _is_subdomain_of(name, domain):        # only keep target domain and its subdomains
                     subdomains.add(name)
         # Output: {"target.com", "sub.target.com", "www.target.com"}
         return subdomains
@@ -30,6 +36,12 @@ async def fetch_crtsh(client, domain): # Fetches subdomains from crt.sh
         return set()
     except httpx.HTTPStatusError as e:
         print(f"[crt.sh] HTTP Error: {e.response.status_code}")
+        return set()
+    except httpx.RequestError as e:
+        print(f"[crt.sh] Connection Error: {e}")
+        return set()
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"[crt.sh] Parsing Error: {e}")
         return set()
 
 async def fetch_hackertarget(client, domain): # Fetches subdomains from hackertarget
@@ -43,8 +55,8 @@ async def fetch_hackertarget(client, domain): # Fetches subdomains from hackerta
             if "," not in line:      # Skip empty or invalid lines
                 continue
             name = line.split(",")[0]  # Extract subdomain part
-            name = name.strip().lower().lstrip("*.")
-            if domain in name:
+            name = name.strip().lower().lstrip("*.").rstrip(".")
+            if _is_subdomain_of(name, domain):
                 subdomains.add(name)
         # Output: {"target.com", "sub.target.com", "www.target.com"}
         return subdomains
@@ -53,6 +65,9 @@ async def fetch_hackertarget(client, domain): # Fetches subdomains from hackerta
         return set()
     except httpx.HTTPStatusError as e:
         print(f"[hackertarget] HTTP Error: {e.response.status_code}")
+        return set()
+    except httpx.RequestError as e:
+        print(f"[hackertarget] Connection Error: {e}")
         return set()
 
 async def fetch_alienvault(client, domain, api_key=None): # Fetches subdomains from alienvault
@@ -72,8 +87,8 @@ async def fetch_alienvault(client, domain, api_key=None): # Fetches subdomains f
             if not hostname:
                 continue
             for name in hostname.split("\n"): 
-                name = name.strip().lower().lstrip("*.") 
-                if domain in name:                        
+                name = name.strip().lower().lstrip("*.").rstrip(".")
+                if _is_subdomain_of(name, domain):                        
                     subdomains.add(name)
         # Output: {"target.com", "sub.target.com", "www.target.com"}
         return subdomains
@@ -83,11 +98,17 @@ async def fetch_alienvault(client, domain, api_key=None): # Fetches subdomains f
     except httpx.HTTPStatusError as e:
         print(f"[alienvault] HTTP Error: {e.response.status_code}")
         return set()
+    except httpx.RequestError as e:
+        print(f"[alienvault] Connection Error: {e}")
+        return set()
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"[alienvault] Parsing Error: {e}")
+        return set()
 
 async def fetch_wayback(client, domain): # Fetches subdomains from wayback machine
     try:
-        url = f"http://web.archive.org/cdx/search/cdx?url=*.{domain}/*&output=json&collapse=urlkey"
-        response = await client.get(url, timeout=30.0) # Wayback can be slow sometimes
+        url = f"https://web.archive.org/cdx/search/cdx?url=*.{domain}/*&output=json&collapse=urlkey"
+        response = await client.get(url, timeout=120.0) # Wayback can be slow sometimes
         response.raise_for_status()
         data = response.json()
         
@@ -106,8 +127,8 @@ async def fetch_wayback(client, domain): # Fetches subdomains from wayback machi
                 parts = original_url.replace("http://", "").replace("https://", "").split("/")
                 if parts:
                     name = parts[0].split(":")[0] # Remove port if any
-                    name = name.strip().lower().lstrip("*.")
-                    if domain in name:
+                    name = name.strip().lower().lstrip("*.").rstrip(".")
+                    if _is_subdomain_of(name, domain):
                         subdomains.add(name)
         
         return subdomains
@@ -117,6 +138,9 @@ async def fetch_wayback(client, domain): # Fetches subdomains from wayback machi
     except httpx.HTTPStatusError as e:
         print(f"[wayback] HTTP Error: {e.response.status_code}")
         return set()
-    except Exception as e:
+    except httpx.RequestError as e:
+        print(f"[wayback] Connection Error: {e}")
+        return set()
+    except (ValueError, KeyError, TypeError, IndexError) as e:
         print(f"[wayback] Parsing Error: {e}")
         return set()

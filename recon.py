@@ -8,6 +8,7 @@ import argparse
 import json
 import csv
 import html
+import re
 from datetime import datetime, timezone
 
 from modules.passive import fetch_crtsh, fetch_hackertarget, fetch_alienvault, fetch_wayback
@@ -19,8 +20,9 @@ MAX_CIDR_HOSTS = 256
 
 def is_valid_domain(domain: str) -> bool:
     """Checks if the input looks like a valid domain name."""
-    import re
-    pattern = r'^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$'
+    if not domain or len(domain) > 253:
+        return False
+    pattern = r'^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9\-]{1,59})$'
     return bool(re.match(pattern, domain))
 
 def export_results(filepath, format_type, target, subdomains, resolved_map, shodan_results):
@@ -470,7 +472,7 @@ async def main():
                 net_obj = ipaddress.ip_network(target, strict=False)
                 if net_obj.num_addresses > MAX_CIDR_HOSTS:
                     print(f"[-] CIDR block '{target}' contains {net_obj.num_addresses} addresses, exceeding the safety limit of {MAX_CIDR_HOSTS}. Please use a smaller subnet (e.g., /24 or smaller).")
-                    return
+                    sys.exit(1)
                 is_ip_target = True
                 is_cidr_target = True
 
@@ -485,7 +487,7 @@ async def main():
                 unique_ips.update(hosts)
             except ValueError:
                 print(f"[-] Invalid CIDR block: '{target}'. Exiting.")
-                return
+                sys.exit(1)
         else:
             try:
                 ip_obj = ipaddress.ip_address(target)  # Raises ValueError if not an IP
@@ -505,7 +507,7 @@ async def main():
             # Validate domain format before running expensive API calls
             if not is_valid_domain(target):
                 print(f"[-] Invalid target: '{target}' is not a valid domain, IP address, or CIDR block. Exiting.")
-                return
+                sys.exit(1)
 
             # Phase 1: Passive Recon
             tasks = [
@@ -526,6 +528,8 @@ async def main():
                     valid_results.append(res)
             
             all_subdomains = set().union(*valid_results)
+            all_subdomains.add(target)  # Always include the root target domain
+            all_subdomains = {sub for sub in all_subdomains if is_valid_domain(sub)}
             sorted_subdomains = sorted(all_subdomains)
             
             print(f"\n[+] Found {len(sorted_subdomains)} unique subdomains:")
@@ -533,18 +537,25 @@ async def main():
                 print(f"  - {sub}")
 
             # Phase 2: DNS Wildcard Check & Resolution
-            if not sorted_subdomains:
-                print("[-] No subdomains found. Exiting.")
-                return
-
             print("\n[*] Checking for wildcard DNS configuration...")
-            if await check_wildcard(target):
-                print(f"[!] Warning: Wildcard DNS detected for {target}. Random subdomains resolve to an IP; DNS resolution results may include catch-all records.")
+            wildcard_ips = await check_wildcard(target)
+            if wildcard_ips:
+                print(f"[!] Warning: Wildcard DNS detected for {target} ({', '.join(sorted(wildcard_ips))}). Catch-all subdomain records will be filtered out.")
             else:
                 print("[+] No wildcard DNS detected.")
 
             print("\n[*] Starting Phase 2: DNS Resolution...")
             resolved_map = await resolve_subdomains_concurrently(sorted_subdomains)
+
+            if wildcard_ips:
+                filtered_map = {
+                    sub: ips for sub, ips in resolved_map.items()
+                    if sub == target or not ips.issubset(wildcard_ips)
+                }
+                removed_count = len(resolved_map) - len(filtered_map)
+                resolved_map = filtered_map
+                if removed_count:
+                    print(f"[*] Filtered out {removed_count} wildcard-only subdomain(s).")
             
             for sub, ips in resolved_map.items():
                 unique_ips.update(ips)
