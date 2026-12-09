@@ -57,10 +57,23 @@ def _export_to_json(filepath, target, subdomains, resolved_map, shodan_results):
         json.dump(data, f, indent=4, ensure_ascii=False)
     print(f"[+] Results successfully exported to JSON: {filepath}")
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+def _sanitize_csv_cell(value) -> str:
+    """Prefixes spreadsheet formula characters with a single quote to prevent CSV injection."""
+    text = str(value)
+    if text.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{text}"
+    return text
+
 def _export_to_csv(filepath, target, subdomains, resolved_map, shodan_results):
     with open(filepath, 'w', newline='', encoding='utf-8') as f:
         writer = csv.writer(f)
-        writer.writerow(["Subdomain", "IP Address", "Open Ports", "Service Details", "Vulnerabilities"])
+
+        def write_row(row):
+            writer.writerow([_sanitize_csv_cell(cell) for cell in row])
+
+        write_row(["Subdomain", "IP Address", "Open Ports", "Service Details", "Vulnerabilities"])
         if not subdomains:
             # Direct IP target — skip subdomain column and iterate Shodan scans
             for ip, data in shodan_results.items():
@@ -71,13 +84,13 @@ def _export_to_csv(filepath, target, subdomains, resolved_map, shodan_results):
                     ports = f"Error: {data['error']}"
                     vulns = "N/A"
                     services = "N/A"
-                writer.writerow(["N/A", ip, ports, services, vulns])
+                write_row(["N/A", ip, ports, services, vulns])
         else:
             # Domain target — iterate all subdomains to include unresolved ones
             for sub in sorted(subdomains):
                 ips = resolved_map.get(sub, [])
                 if not ips:
-                    writer.writerow([sub, "Unresolved", "N/A", "N/A", "N/A"])
+                    write_row([sub, "Unresolved", "N/A", "N/A", "N/A"])
                     continue
                 for ip in ips:
                     data = shodan_results.get(ip, {})
@@ -88,7 +101,7 @@ def _export_to_csv(filepath, target, subdomains, resolved_map, shodan_results):
                         ports = f"Error: {data['error']}"
                         vulns = "N/A"
                         services = "N/A"
-                    writer.writerow([sub, ip, ports, services, vulns])
+                    write_row([sub, ip, ports, services, vulns])
     print(f"[+] Results successfully exported to CSV: {filepath}")
 
 def _export_to_txt(filepath, target, subdomains, resolved_map, shodan_results):
