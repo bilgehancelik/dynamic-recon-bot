@@ -25,6 +25,10 @@ def is_valid_domain(domain: str) -> bool:
     pattern = r'^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9\-]{1,59})$'
     return bool(re.match(pattern, domain))
 
+def _sort_ips(ips) -> list:
+    """Sorts IP addresses numerically (IPv4 first, then IPv6)."""
+    return sorted(ips, key=lambda ip: (ipaddress.ip_address(ip).version, ipaddress.ip_address(ip)))
+
 def export_results(filepath, format_type, target, subdomains, resolved_map, shodan_results):
     if not format_type: # If no format type is provided, infer it from the filepath extension
         ext = filepath.split('.')[-1].lower() if '.' in filepath else ''
@@ -50,8 +54,8 @@ def _export_to_json(filepath, target, subdomains, resolved_map, shodan_results):
         "target": target,
         "scan_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "subdomains": list(subdomains),
-        "dns_resolutions": {sub: list(ips) for sub, ips in resolved_map.items()},
-        "shodan_results": shodan_results
+        "dns_resolutions": {sub: _sort_ips(resolved_map[sub]) for sub in sorted(resolved_map)},
+        "shodan_results": {ip: shodan_results[ip] for ip in _sort_ips(shodan_results)}
     }
     with open(filepath, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=4, ensure_ascii=False)
@@ -76,7 +80,8 @@ def _export_to_csv(filepath, target, subdomains, resolved_map, shodan_results):
         write_row(["Subdomain", "IP Address", "Open Ports", "Service Details", "Vulnerabilities"])
         if not subdomains:
             # Direct IP target — skip subdomain column and iterate Shodan scans
-            for ip, data in shodan_results.items():
+            for ip in _sort_ips(shodan_results):
+                data = shodan_results[ip]
                 ports = ", ".join(map(str, data.get("ports", []))) if "ports" in data else "N/A"
                 vulns = ", ".join(data.get("vulns", [])) if data.get("vulns") else "N/A"
                 services = "; ".join([f"Port {s['port']}: {s['product']}" for s in data.get("services", [])]) if data.get("services") else "N/A"
@@ -88,7 +93,7 @@ def _export_to_csv(filepath, target, subdomains, resolved_map, shodan_results):
         else:
             # Domain target — iterate all subdomains to include unresolved ones
             for sub in sorted(subdomains):
-                ips = resolved_map.get(sub, [])
+                ips = _sort_ips(resolved_map.get(sub, []))
                 if not ips:
                     write_row([sub, "Unresolved", "N/A", "N/A", "N/A"])
                     continue
@@ -114,11 +119,12 @@ def _export_to_txt(filepath, target, subdomains, resolved_map, shodan_results):
     if subdomains:
         lines.append(f"[+] Found {len(subdomains)} unique subdomains:")
         for sub in sorted(subdomains):
-            ips = ", ".join(resolved_map.get(sub, []))
+            ips = ", ".join(_sort_ips(resolved_map.get(sub, [])))
             lines.append(f"  - {sub} ({ips if ips else 'Unresolved'})")
         lines.append("")
     lines.append("=== PORT & VULNERABILITY SCAN RESULTS ===")
-    for ip, data in shodan_results.items():
+    for ip in _sort_ips(shodan_results):
+        data = shodan_results[ip]
         source_label = "Active Scan" if data.get("source") == "active" else "Shodan"
         lines.append("-" * 40)
         lines.append(f"IP: {ip} [{source_label}]")
@@ -156,7 +162,7 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     subdomain_rows = ""
     for sub in sorted(subdomains):
         safe_sub = html.escape(str(sub))
-        ips = resolved_map.get(sub, [])
+        ips = _sort_ips(resolved_map.get(sub, []))
         ip_badges = "".join([f'<span class="badge badge-ip">{html.escape(str(ip))}</span>' for ip in ips]) if ips else '<span class="badge badge-error">Unresolved</span>'
         subdomain_rows += f"""
         <tr>
@@ -192,7 +198,8 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     
     # Generate active host card layouts for the right-side detail panel
     shodan_cards = ""
-    for ip, data in shodan_results.items():
+    for ip in _sort_ips(shodan_results):
+        data = shodan_results[ip]
         safe_ip = html.escape(str(ip))
         if "error" in data:
             safe_error = html.escape(str(data['error']))
@@ -610,12 +617,14 @@ async def main():
                         print("    [*] Skipping Shodan scan phase to save API credits.")
                         run_shodan = False
 
+            sorted_ips = _sort_ips(unique_ips)
+
             if run_shodan:
                 print("\n[*] Starting Phase 3: Shodan Scanning...")
-                shodan_results = await run_shodan_scans(client, unique_ips, SHODAN_API_KEY)
+                shodan_results = await run_shodan_scans(client, sorted_ips, SHODAN_API_KEY)
 
                 # Fallback to active scanner for IPs where Shodan failed or had no data
-                failed_ips = {ip for ip, data in shodan_results.items() if "error" in data}
+                failed_ips = _sort_ips(ip for ip, data in shodan_results.items() if "error" in data)
                 if failed_ips:
                     should_fallback = args.active
                     if not should_fallback and is_interactive:
@@ -626,11 +635,12 @@ async def main():
                         shodan_results.update(active_results)
             elif run_active_directly:
                 print("\n[*] Starting Phase 3: Active TCP Port Scanning...")
-                shodan_results = await run_active_scans(unique_ips)
+                shodan_results = await run_active_scans(sorted_ips)
 
             if shodan_results:
                 print("\n=== PORT & VULNERABILITY SCAN RESULTS ===")
-                for ip, data in shodan_results.items():
+                for ip in _sort_ips(shodan_results):
+                    data = shodan_results[ip]
                     source_label = "Active Scan" if data.get("source") == "active" else "Shodan"
                     print("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
                     print(f"[IP] {ip} ({source_label})")
