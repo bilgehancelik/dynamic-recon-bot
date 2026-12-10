@@ -319,7 +319,7 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
         .subtitle {{ color: var(--text-muted); font-size: 1.1rem; font-weight: 300; }}
         .stats-grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 1.5rem;
             margin-bottom: 3rem;
         }}
@@ -439,6 +439,10 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
                 <div class="stat-card">
                     <div class="stat-num">{total_ports_found}</div>
                     <div class="stat-label">Total Open Ports</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-num">{total_vulns_found}</div>
+                    <div class="stat-label">Total Vulnerabilities</div>
                 </div>
             </section>
             <div class="grid-layout">
