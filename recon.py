@@ -29,6 +29,14 @@ def _sort_ips(ips) -> list:
     """Sorts IP addresses numerically (IPv4 first, then IPv6)."""
     return sorted(ips, key=lambda ip: (ipaddress.ip_address(ip).version, ipaddress.ip_address(ip)))
 
+def _build_ip_to_subdomains(resolved_map: dict) -> dict:
+    """Builds a reverse mapping of IP -> sorted list of subdomains."""
+    reverse_map = {}
+    for sub, ips in resolved_map.items():
+        for ip in ips:
+            reverse_map.setdefault(ip, set()).add(sub)
+    return {ip: sorted(subs) for ip, subs in reverse_map.items()}
+
 def export_results(filepath, format_type, target, subdomains, resolved_map, shodan_results):
     if not format_type: # If no format type is provided, infer it from the filepath extension
         ext = filepath.split('.')[-1].lower() if '.' in filepath else ''
@@ -122,12 +130,15 @@ def _export_to_txt(filepath, target, subdomains, resolved_map, shodan_results):
             ips = ", ".join(_sort_ips(resolved_map.get(sub, [])))
             lines.append(f"  - {sub} ({ips if ips else 'Unresolved'})")
         lines.append("")
+    ip_to_subs = _build_ip_to_subdomains(resolved_map)
     lines.append("=== PORT & VULNERABILITY SCAN RESULTS ===")
     for ip in _sort_ips(shodan_results):
         data = shodan_results[ip]
         source_label = "Active Scan" if data.get("source") == "active" else "Shodan"
         lines.append("-" * 40)
         lines.append(f"IP: {ip} [{source_label}]")
+        if ip_to_subs.get(ip):
+            lines.append(f"  Hostnames: {', '.join(ip_to_subs[ip])}")
         if "error" in data:
             lines.append(f"  Error: {data['error']}")
             continue
@@ -197,10 +208,20 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
     grid_columns = "1fr 1fr" if subdomains else "1fr"
     
     # Generate active host card layouts for the right-side detail panel
+    ip_to_subs = _build_ip_to_subdomains(resolved_map)
     shodan_cards = ""
     for ip in _sort_ips(shodan_results):
         data = shodan_results[ip]
         safe_ip = html.escape(str(ip))
+        hostnames = ip_to_subs.get(ip, [])
+        hostnames_row = ""
+        if hostnames:
+            host_badges = "".join([f'<span class="badge badge-host">{html.escape(str(h))}</span>' for h in hostnames])
+            hostnames_row = f"""
+                <div class="detail-row">
+                    <strong>Hostnames:</strong>
+                    <div class="badge-container">{host_badges}</div>
+                </div>"""
         if "error" in data:
             safe_error = html.escape(str(data['error']))
             shodan_cards += f"""
@@ -210,6 +231,7 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
                     <span class="status-badge error">Scan Error</span>
                 </div>
                 <div class="card-body">
+                    {hostnames_row}
                     <p class="error-msg">Error: {safe_error}</p>
                 </div>
             </div>
@@ -237,6 +259,7 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
                 <span class="status-badge active">{status_label}</span>
             </div>
             <div class="card-body">
+                {hostnames_row}
                 <div class="detail-row">
                     <strong>Open Ports:</strong>
                     <div class="badge-container">{port_badges}</div>
@@ -378,6 +401,7 @@ def _export_to_html(filepath, target, subdomains, resolved_map, shodan_results):
         .badge-port {{ background-color: rgba(6, 182, 212, 0.15); color: #22d3ee; }}
         .badge-vuln {{ background-color: rgba(239, 68, 68, 0.15); color: #fca5a5; }}
         .badge-error {{ background-color: rgba(239, 68, 68, 0.15); color: #fca5a5; }}
+        .badge-host {{ background-color: rgba(255, 255, 255, 0.08); color: #d1d5db; }}
         .text-success-muted {{ color: #34d399; font-size: 0.9rem; }}
         .services-list {{
             background-color: rgba(255, 255, 255, 0.01);
@@ -638,12 +662,15 @@ async def main():
                 shodan_results = await run_active_scans(sorted_ips)
 
             if shodan_results:
+                ip_to_subs = _build_ip_to_subdomains(resolved_map)
                 print("\n=== PORT & VULNERABILITY SCAN RESULTS ===")
                 for ip in _sort_ips(shodan_results):
                     data = shodan_results[ip]
                     source_label = "Active Scan" if data.get("source") == "active" else "Shodan"
                     print("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
                     print(f"[IP] {ip} ({source_label})")
+                    if ip_to_subs.get(ip):
+                        print(f"  [+] Hostnames: {', '.join(ip_to_subs[ip])}")
                     
                     if "error" in data:
                         print(f"  [-] Error: {data['error']}")
