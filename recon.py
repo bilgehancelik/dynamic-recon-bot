@@ -17,6 +17,7 @@ from modules.shodan_scanner import run_shodan_scans
 from modules.active_scanner import run_active_scans
 
 MAX_CIDR_HOSTS = 256
+USER_AGENT = "DynamicReconBot/1.0 (+https://github.com/bilgehancelik/dynamic-recon-bot)"
 
 def is_valid_domain(domain: str) -> bool:
     """Checks if the input looks like a valid domain name."""
@@ -504,7 +505,7 @@ async def main():
     print(f"\n[*] Starting reconnaissance for target: {target}")
 
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent": USER_AGENT
     }
     async with httpx.AsyncClient(timeout=60.0, headers=headers) as client:
         unique_ips = set()  # Defined here so Phase 3 can always access it
