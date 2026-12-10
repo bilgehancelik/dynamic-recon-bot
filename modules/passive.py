@@ -49,7 +49,13 @@ async def fetch_hackertarget(client, domain): # Fetches subdomains from hackerta
     try:
         response = await get_with_retry(client, f"https://api.hackertarget.com/hostsearch/?q={domain}")
         response.raise_for_status()
-        data = response.text.split("\n")
+        body = response.text.strip()
+        if not body:
+            return set()
+        if "," not in body:
+            print(f"[hackertarget] Warning: {body.splitlines()[0][:120]}")
+            return set()
+        data = body.splitlines()
         # data: list of "subdomain,ip" lines as plain text
         subdomains = set()
         for line in data:
